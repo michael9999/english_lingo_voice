@@ -11,10 +11,10 @@ class StorageService:
     This is a stub that can be connected to your actual API
     """
 
-    def __init__(self):
-        # Get storage API endpoint from environment
-        self.api_url = os.getenv("STORAGE_API_URL", "http://localhost:8001/api/store")
-        self.api_key = os.getenv("STORAGE_API_KEY", "")
+    def __init__(self, api_url: Optional[str] = None, api_key: Optional[str] = None):
+        # Use provided parameters or fall back to environment variables
+        self.api_url = api_url or os.getenv("STORAGE_API_URL", "http://localhost:8001/api/store")
+        self.api_key = api_key or os.getenv("STORAGE_API_KEY", "")
         self.timeout = 10.0
 
     async def save_interaction(self, request: StorageRequest) -> StorageResponse:

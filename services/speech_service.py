@@ -10,18 +10,19 @@ from io import BytesIO
 class SpeechService:
     """Handle Text-to-Speech and Speech-to-Text operations"""
 
-    def __init__(self):
-        self.elevenlabs_api_key = os.getenv("ELEVENLABS_API_KEY")
-        self.openai_api_key = os.getenv("OPENAI_API_KEY")
+    def __init__(self, elevenlabs_api_key: Optional[str] = None, openai_api_key: Optional[str] = None, voice_id: Optional[str] = None):
+        # Use provided parameters or fall back to environment variables
+        self.elevenlabs_api_key = elevenlabs_api_key or os.getenv("ELEVENLABS_API_KEY")
+        self.openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
 
         if not self.elevenlabs_api_key:
-            raise ValueError("ELEVENLABS_API_KEY environment variable not set")
+            raise ValueError("ELEVENLABS_API_KEY not provided and environment variable not set")
 
         self.elevenlabs_client = ElevenLabs(api_key=self.elevenlabs_api_key)
         self.openai_client = OpenAI(api_key=self.openai_api_key) if self.openai_api_key else None
 
         # Default voice settings for natural speech
-        self.voice_id = os.getenv("ELEVENLABS_VOICE_ID", "EXAVITQu4vr4xnSDxMaL")  # Default: Sarah
+        self.voice_id = voice_id or os.getenv("ELEVENLABS_VOICE_ID", "EXAVITQu4vr4xnSDxMaL")  # Default: Sarah
         self.model_id = "eleven_turbo_v2_5"  # Fast, low-latency model
 
     async def text_to_speech_stream(
@@ -61,11 +62,26 @@ class SpeechService:
             print(f"Error in text_to_speech_stream: {e}")
             raise
 
-    async def text_to_speech(self, text: str, voice_id: Optional[str] = None) -> bytes:
+    def _get_speed_settings(self, speaking_speed: str = "normal") -> dict:
+        """Get voice settings based on speaking speed"""
+        speed_configs = {
+            "slow": {"stability": 0.7, "similarity_boost": 0.6, "style": 0.0},
+            "normal": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.0},
+            "fast": {"stability": 0.3, "similarity_boost": 0.85, "style": 0.2}
+        }
+        return speed_configs.get(speaking_speed, speed_configs["normal"])
+
+    async def text_to_speech(self, text: str, voice_id: Optional[str] = None, speaking_speed: str = "normal") -> bytes:
         """
         Convert text to speech and return complete audio
+        
+        Args:
+            text: Text to convert to speech
+            voice_id: Optional voice ID override
+            speaking_speed: "slow", "normal", or "fast"
         """
         voice = voice_id or self.voice_id
+        speed_settings = self._get_speed_settings(speaking_speed)
 
         try:
             audio = self.elevenlabs_client.text_to_speech.convert(
@@ -74,9 +90,9 @@ class SpeechService:
                 model_id=self.model_id,
                 output_format="mp3_44100_128",
                 voice_settings=VoiceSettings(
-                    stability=0.5,
-                    similarity_boost=0.75,
-                    style=0.0,
+                    stability=speed_settings["stability"],
+                    similarity_boost=speed_settings["similarity_boost"],
+                    style=speed_settings["style"],
                     use_speaker_boost=True
                 )
             )

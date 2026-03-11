@@ -41,24 +41,49 @@ class VADService:
         Returns:
             1D torch tensor at 16kHz sample rate
         """
-        # Use torchaudio to load WAV (no FFmpeg needed for WAV)
+        import wave
+        import struct
+        
+        # Parse WAV bytes directly without torchaudio
         buffer = BytesIO(wav_bytes)
-        waveform, orig_sample_rate = torchaudio.load(buffer)
-
+        try:
+            with wave.open(buffer, 'rb') as wav_file:
+                n_channels = wav_file.getnchannels()
+                sample_width = wav_file.getsampwidth()
+                orig_sample_rate = wav_file.getframerate()
+                n_frames = wav_file.getnframes()
+                raw_data = wav_file.readframes(n_frames)
+        except Exception as e:
+            # If wave parsing fails, try reading as raw PCM (16-bit, 16kHz)
+            raw_data = wav_bytes[44:] if len(wav_bytes) > 44 else wav_bytes
+            n_channels = 1
+            sample_width = 2
+            orig_sample_rate = 16000
+        
+        # Convert raw bytes to numpy array
+        if sample_width == 2:
+            samples = struct.unpack(f'<{len(raw_data)//2}h', raw_data)
+        else:
+            samples = struct.unpack(f'<{len(raw_data)}b', raw_data)
+        
+        # Convert to float tensor normalized to [-1, 1]
+        waveform = torch.tensor(samples, dtype=torch.float32) / 32768.0
+        
         # Convert to mono if stereo
-        if waveform.shape[0] > 1:
-            waveform = torch.mean(waveform, dim=0, keepdim=True)
+        if n_channels > 1:
+            waveform = waveform.reshape(-1, n_channels).mean(dim=1)
 
         # Resample to 16kHz if needed (Silero requires 16kHz or 8kHz)
         if orig_sample_rate != self.sample_rate:
+            print(f"[VAD Service] Resampling from {orig_sample_rate}Hz to {self.sample_rate}Hz, samples: {len(waveform)}")
             resampler = torchaudio.transforms.Resample(
                 orig_freq=orig_sample_rate,
                 new_freq=self.sample_rate
             )
-            waveform = resampler(waveform)
+            waveform = resampler(waveform.unsqueeze(0)).squeeze(0)
+            print(f"[VAD Service] After resample: {len(waveform)} samples")
 
-        # Return as 1D tensor
-        return waveform.squeeze(0)
+        return waveform
 
     def detect_speech_in_chunk(self, audio_chunk: bytes) -> Tuple[bool, float]:
         """

@@ -1,7 +1,7 @@
-from typing import TypedDict, Annotated, Literal
+from typing import TypedDict, Annotated, Literal, Optional
 from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
-from models.schemas import Question, GrammarValidation, StorageRequest
+from models.schemas import Question, GrammarValidation, StorageRequest, ExerciseConfig, AIVoiceConfig, ScoringCriteria
 from services.grammar_service import GrammarService
 from services.speech_service import SpeechService
 from services.storage_service import StorageService
@@ -15,6 +15,7 @@ class ConversationState(TypedDict):
     questions: list[Question]
     current_question_index: int
     score: int
+    grammar_scores: list[float]  # Individual grammar scores per question
     student_response: str
     validation_result: GrammarValidation | None
     agent_message: str
@@ -25,6 +26,10 @@ class ConversationState(TypedDict):
     custom_greeting: str | None
     custom_closing: str | None
     conversation_template: str | None
+    # Full exercise configuration
+    exercise_config: ExerciseConfig | None
+    ai_voice_config: AIVoiceConfig | None
+    scoring_criteria: ScoringCriteria | None
 
 
 class VoiceAgent:
@@ -37,10 +42,19 @@ class VoiceAgent:
     (if incorrect) → CORRECT → REPEAT_QUESTION
     """
 
-    def __init__(self):
-        self.grammar_service = GrammarService()
-        self.speech_service = SpeechService()
-        self.storage_service = StorageService()
+    def __init__(self, grammar_service=None, speech_service=None, storage_service=None):
+        # Use provided services or initialize default ones
+        print(f"🤖 VoiceAgent init: grammar_service={grammar_service is not None}, speech_service={speech_service is not None}, storage_service={storage_service is not None}")
+
+        if grammar_service is not None:
+            self.grammar_service = grammar_service
+            print("✓ Using provided GrammarService")
+        else:
+            print("⚠ Creating default GrammarService")
+            self.grammar_service = GrammarService()
+
+        self.speech_service = speech_service or SpeechService()
+        self.storage_service = storage_service or StorageService()
         self.init_graph = self._build_init_graph()
         self.response_graph = self._build_response_graph()
 
@@ -249,14 +263,43 @@ class VoiceAgent:
 
         print(f"[GRAMMAR] Calling GrammarService to analyze: '{student_answer}'")
 
+        # Extract config values
+        exercise_config = state.get("exercise_config")
+        ai_voice_config = state.get("ai_voice_config")
+        
+        personality = "friendly_teacher"
+        level = "a1"
+        lesson_aim = None
+        user_language = "french"
+        custom_instructions = []
+        
+        if ai_voice_config:
+            personality = ai_voice_config.personality
+        if exercise_config:
+            level = exercise_config.level
+            lesson_aim = exercise_config.lesson_aim
+            user_language = exercise_config.user_language
+            # Get custom instructions if available
+            if exercise_config.aiInstructions and exercise_config.aiInstructions.instructions:
+                custom_instructions = exercise_config.aiInstructions.instructions
+
         # Use GrammarService to analyze the student's answer with LLM
         grammar_validation = await self.grammar_service.validate_answer(
             question=question.text,
             student_answer=student_answer,
-            expected_answer=question.expected_answer
+            expected_answer=question.expected_answer,
+            personality=personality,
+            level=level,
+            lesson_aim=lesson_aim,
+            hints=question.hints if question.hints else None,
+            user_language=user_language,
+            custom_instructions=custom_instructions
         )
 
-        print(f"[GRAMMAR] GrammarService result: is_correct={grammar_validation.is_correct}, is_too_confused={grammar_validation.is_too_confused}")
+        # Track grammar score
+        state["grammar_scores"].append(grammar_validation.grammar_score)
+
+        print(f"[GRAMMAR] GrammarService result: is_correct={grammar_validation.is_correct}, is_too_confused={grammar_validation.is_too_confused}, score={grammar_validation.grammar_score}")
 
         # Format the correction message (implicit style or ask to repeat if too confused)
         correction = await self.grammar_service.format_correction(grammar_validation)
@@ -296,20 +339,43 @@ class VoiceAgent:
         return state
 
     async def _conclude_session(self, state: ConversationState) -> ConversationState:
-        """Conclude the session with final score"""
+        """Conclude the session with final score using weighted scoring criteria"""
         # Use custom closing from template if available
         if state.get("custom_closing"):
             conclusion = state["custom_closing"]
         else:
             total = len(state["questions"])
-            score = state["score"]
-            percentage = (score / total * 100) if total > 0 else 0
-
-            conclusion = (
-                f"Great job! You've completed the session. "
-                f"Your final score is {score} out of {total}, "
-                f"that's {percentage:.0f}%! "
-            )
+            correct_count = state["score"]
+            
+            # Calculate weighted score if scoring criteria is available
+            scoring_criteria = state.get("scoring_criteria")
+            grammar_scores = state.get("grammar_scores", [])
+            
+            if scoring_criteria and grammar_scores:
+                # Calculate average grammar score
+                avg_grammar = sum(grammar_scores) / len(grammar_scores) if grammar_scores else 0
+                
+                # Apply weights (pronunciation and fluency not yet implemented, use grammar as proxy)
+                weighted_score = (
+                    avg_grammar * scoring_criteria.grammar +
+                    avg_grammar * scoring_criteria.pronunciation +  # TODO: implement pronunciation scoring
+                    avg_grammar * scoring_criteria.fluency  # TODO: implement fluency scoring
+                )
+                percentage = weighted_score * 100
+                
+                conclusion = (
+                    f"Great job! You've completed the session. "
+                    f"You answered {correct_count} out of {total} questions correctly. "
+                    f"Your weighted score is {percentage:.0f}%! "
+                )
+            else:
+                # Fallback to simple percentage
+                percentage = (correct_count / total * 100) if total > 0 else 0
+                conclusion = (
+                    f"Great job! You've completed the session. "
+                    f"Your final score is {correct_count} out of {total}, "
+                    f"that's {percentage:.0f}%! "
+                )
 
             if percentage >= 80:
                 conclusion += "Excellent work! Keep practicing!"
@@ -351,7 +417,10 @@ class VoiceAgent:
         questions: list[Question],
         custom_greeting: str = None,
         custom_closing: str = None,
-        template_name: str = None
+        template_name: str = None,
+        exercise_config: ExerciseConfig = None,
+        ai_voice_config: AIVoiceConfig = None,
+        scoring_criteria: ScoringCriteria = None
     ) -> ConversationState:
         """
         Start a new conversation session
@@ -362,6 +431,9 @@ class VoiceAgent:
             custom_greeting: Optional custom greeting from template
             custom_closing: Optional custom closing from template
             template_name: Optional template name for reference
+            exercise_config: Full exercise configuration from JSON
+            ai_voice_config: AI voice settings (personality, speed)
+            scoring_criteria: Scoring weights for evaluation
 
         Returns initial state after greeting
         """
@@ -371,6 +443,7 @@ class VoiceAgent:
             "questions": questions,
             "current_question_index": 0,
             "score": 0,
+            "grammar_scores": [],
             "student_response": "",
             "validation_result": None,
             "agent_message": "",
@@ -379,7 +452,10 @@ class VoiceAgent:
             "messages": [],
             "custom_greeting": custom_greeting,
             "custom_closing": custom_closing,
-            "conversation_template": template_name
+            "conversation_template": template_name,
+            "exercise_config": exercise_config,
+            "ai_voice_config": ai_voice_config,
+            "scoring_criteria": scoring_criteria
         }
 
         # Run init graph: greet -> ask_question, then stop

@@ -7,10 +7,11 @@ from models.schemas import GrammarValidation
 class GrammarService:
     """Handle grammar validation and correction using LLM"""
 
-    def __init__(self):
-        self.openai_api_key = os.getenv("OPENAI_API_KEY")
+    def __init__(self, openai_api_key: str = None):
+        # Use provided parameter or fall back to environment variable
+        self.openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
         if not self.openai_api_key:
-            raise ValueError("OPENAI_API_KEY environment variable not set")
+            raise ValueError("OPENAI_API_KEY not provided and environment variable not set")
 
         self.client = OpenAI(api_key=self.openai_api_key)
         self.model = "gpt-4o-mini"  # Fast and cost-effective for grammar checking
@@ -20,7 +21,13 @@ class GrammarService:
         question: str,
         student_answer: str,
         expected_answer: str,
-        context: str = ""
+        context: str = "",
+        personality: str = "friendly_teacher",
+        level: str = "a1",
+        lesson_aim: str = None,
+        hints: list = None,
+        user_language: str = "french",
+        custom_instructions: list = None
     ) -> GrammarValidation:
         """
         Validate student's answer for grammatical correctness
@@ -30,12 +37,51 @@ class GrammarService:
             student_answer: What the student said
             expected_answer: The expected/correct answer
             context: Additional context about the grammar topic
+            personality: AI personality style
+            level: CEFR level (a1, a2, b1, etc.)
+            lesson_aim: Learning objective (e.g., "past_tense_verbs")
+            hints: Available hints for this question
+            user_language: Student's native language
 
         Returns:
             GrammarValidation object with correctness, corrections, and feedback
         """
+        # Build personality instruction
+        personality_instructions = {
+            "friendly_teacher": "Be warm, encouraging, and supportive. Use positive reinforcement.",
+            "strict_teacher": "Be precise and focused on accuracy. Point out all errors clearly.",
+            "casual_friend": "Be relaxed and conversational. Keep feedback light and friendly.",
+            "patient_tutor": "Be very patient and thorough. Explain errors in detail."
+        }
+        personality_inst = personality_instructions.get(personality, personality_instructions["friendly_teacher"])
+
+        # Build level instruction
+        level_instructions = {
+            "a1": "Use simple vocabulary and short sentences. Be very encouraging with beginners.",
+            "a2": "Use basic vocabulary. Explain errors simply.",
+            "b1": "Use intermediate vocabulary. Provide more detailed feedback.",
+            "b2": "Use advanced vocabulary. Be more thorough in corrections.",
+            "c1": "Use sophisticated language. Focus on nuance and style.",
+            "c2": "Use native-level language. Focus on perfection and elegance."
+        }
+        level_inst = level_instructions.get(level.lower(), level_instructions["a1"])
+
+        # Build lesson focus
+        lesson_focus = f"\nLesson focus: {lesson_aim}. Pay special attention to this grammar point." if lesson_aim else ""
+        
+        # Build hints context
+        hints_context = f"\nAvailable hints for this question: {', '.join(hints)}" if hints else ""
+
+        # Build custom instructions
+        custom_inst = ""
+        if custom_instructions and len(custom_instructions) > 0:
+            custom_inst = "\n\nCustom Instructions:\n" + "\n".join(f"- {inst}" for inst in custom_instructions)
 
         prompt = f"""You are an English grammar teacher using implicit correction methodology.
+Personality: {personality_inst}
+Student level: {level.upper()} - {level_inst}
+Student's native language: {user_language}{lesson_focus}{hints_context}{custom_inst}
+
 A student was asked a question and gave an answer.
 
 Question: {question}
@@ -55,14 +101,16 @@ Respond in JSON format:
     "is_too_confused": true/false,
     "mistakes": ["mistake 1", "mistake 2"],
     "corrected_answer": "the corrected version of the student's actual sentence",
-    "feedback": "If too confused, say 'too confused'. Otherwise leave empty."
+    "feedback": "If too confused, say 'too confused'. Otherwise leave empty.",
+    "grammar_score": 0.0 to 1.0 (how grammatically correct the response was)
 }}
 
 IMPORTANT:
 - If is_too_confused is true, set feedback to "too confused"
 - Be lenient with minor variations that are grammatically acceptable
 - The corrected_answer should be the student's sentence with grammar fixes, not necessarily the expected answer
-- Focus on grammatical correctness"""
+- Focus on grammatical correctness
+- Adjust your feedback style to match the personality and level specified"""
 
         try:
             response = self.client.chat.completions.create(
@@ -85,7 +133,8 @@ IMPORTANT:
                 feedback=parsed.get("feedback", ""),
                 student_answer=student_answer,
                 expected_answer=parsed.get("corrected_answer", expected_answer),
-                is_too_confused=parsed.get("is_too_confused", False)
+                is_too_confused=parsed.get("is_too_confused", False),
+                grammar_score=float(parsed.get("grammar_score", 0.0))
             )
 
         except Exception as e:
@@ -96,7 +145,8 @@ IMPORTANT:
                 corrections=["Error validating answer"],
                 feedback="Sorry, I couldn't check your answer. Please try again.",
                 student_answer=student_answer,
-                expected_answer=expected_answer
+                expected_answer=expected_answer,
+                grammar_score=0.0
             )
 
     async def generate_praise(self, difficulty: str = "medium") -> str:

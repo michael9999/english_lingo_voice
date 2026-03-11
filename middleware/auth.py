@@ -1,7 +1,7 @@
 from fastapi import Request, HTTPException, status
 from fastapi.security import APIKeyHeader
 from starlette.middleware.base import BaseHTTPMiddleware
-from config import get_settings
+from config_secure import get_secure_settings
 
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
 
@@ -13,7 +13,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
     PUBLIC_PATHS = {"/", "/health", "/docs", "/openapi.json", "/redoc"}
 
     async def dispatch(self, request: Request, call_next):
-        settings = get_settings()
+        settings = get_secure_settings()
 
         # Skip auth in development if no API key is configured
         if not settings.is_production and not settings.api_key:
@@ -48,7 +48,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
 
 async def validate_api_key_websocket(api_key: str | None) -> bool:
     """Validate API key for WebSocket connections"""
-    settings = get_settings()
+    settings = get_secure_settings()
 
     # Skip validation in development if no API key configured
     if not settings.is_production and not settings.api_key:

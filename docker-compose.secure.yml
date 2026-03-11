@@ -1,0 +1,73 @@
+version: '3.8'
+
+services:
+  voice-api:
+    image: lingoflow-voice-api:secure
+    environment:
+      # Non-secret configuration only
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - HOST=0.0.0.0
+      - PORT=8000
+      - CORS_ORIGINS=https://lingoflow.fr,https://www.lingoflow.fr,http://108.181.226.242:3000
+      - ELEVENLABS_VOICE_ID=EXAVITQu4vr4xnSDxMaL
+      - STORAGE_API_URL=https://lingoflow.fr/api/store
+      - MIN_SILENCE_DURATION=0.450
+      - MAX_SILENCE_DURATION=0.800
+      - MIN_SPEECH_DURATION=0.300
+      # Frontend and analytics configuration
+      - NEXT_PUBLIC_GTM_ID=GTM-M4SW479R
+      - WP_API_URL=https://staging-all.com/newenglish25/wp-json/wp/v2/posts
+      - WP_LESSONS_API_URL=https://staging-all.com/newenglish25/wp-json/wp/v2/lesson
+      - NEXT_PUBLIC_API_URL=https://lilleup.com
+      - NEXT_PUBLIC_BASE_URL=https://lilleup.com
+      # Cloudflare R2 configuration
+      - R2_BUCKET=english-exercises
+      - R2_ACCOUNT_ID=fadbf98f069183707b10545ea102b705
+    secrets:
+      - elevenlabs_api_key
+      - openai_api_key
+      - api_key
+      - storage_api_key
+      - wp_auth_token
+      - r2_access_key_id
+      - r2_secret_access_key
+    volumes:
+      - ./logs:/app/logs
+      - ./data:/app/data
+    networks:
+      - lingoflow-network
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+
+secrets:
+  elevenlabs_api_key:
+    external: true
+  openai_api_key:
+    external: true
+  api_key:
+    external: true
+  storage_api_key:
+    external: true
+  wp_auth_token:
+    external: true
+  r2_access_key_id:
+    external: true
+  r2_secret_access_key:
+    external: true
+
+networks:
+  lingoflow-network:
+    driver: overlay
+    attachable: true
